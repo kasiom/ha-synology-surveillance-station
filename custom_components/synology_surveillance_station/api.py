@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
@@ -24,6 +25,8 @@ from .models import (
     SurveillanceInfo,
 )
 
+_LOGGER = logging.getLogger(__name__)
+
 _SESSION_ERROR_CODES = {106, 107, 119}
 _BUSY_ERROR_CODES = {109, 110, 111, 117, 118}
 _AUTH_ERROR_CODES = {400, 401, 402, 403, 404, 406, 407}
@@ -33,7 +36,7 @@ _STREAM_TIMEOUT = aiohttp.ClientTimeout(
 )
 _MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 _WEB_API_TIMEOUT = aiohttp.ClientTimeout(total=5)
-_THIRD_PARTY_PATH = "/webapi/SurveillanceStation/ThirdParty"
+_SURVEILLANCE_WEB_PATH = "/webapi/SurveillanceStation"
 
 
 @dataclass
@@ -225,9 +228,12 @@ class SynologySurveillanceApi:
 
     async def async_login(self) -> None:
         """Create a dedicated Surveillance Station API session."""
-        descriptor = self._descriptor(API_AUTH)
         self.sid = None
         self.synotoken = None
+        self.sid, self.synotoken = await self._async_login_session()
+
+    async def _async_login_session(self) -> tuple[str, str | None]:
+        descriptor = self._descriptor(API_AUTH)
         payload = await self._post_json(
             f"/webapi/{descriptor.path.lstrip('/')}",
             {
@@ -245,9 +251,8 @@ class SynologySurveillanceApi:
         data = payload.get("data")
         if not isinstance(data, Mapping) or not data.get("sid"):
             raise SynologyAuthError("Login response did not contain a session ID")
-        self.sid = str(data["sid"])
         token = _first(data, "synotoken", "SynoToken")
-        self.synotoken = str(token) if token else None
+        return str(data["sid"]), str(token) if token else None
 
     async def async_logout(self) -> None:
         """Close the API session; failure is intentionally non-fatal."""
@@ -441,17 +446,23 @@ class SynologySurveillanceApi:
                     await self._async_logout_web_session(session.auth)
 
     async def _async_start_web_session(self) -> _WebStreamSession:
-        login = await self._async_third_party_request(
-            "Auth/Login/v1",
-            {"account": self.username, "passwd": self._password},
-            method="POST",
-        )
-        sid = login.get("sid") if isinstance(login, Mapping) else None
-        if not isinstance(sid, str) or not sid:
-            raise SynologyAuthError("Web stream login did not return a session ID")
+        try:
+            login = await self._async_web_request(
+                "ThirdParty/Auth/Login/v1",
+                {"account": self.username, "passwd": self._password},
+                method="POST",
+            )
+        except SynologyApiError as err:
+            if err.code != 101:
+                raise
+            sid, _ = await self._async_login_session()
+        else:
+            sid = login.get("sid") if isinstance(login, Mapping) else None
+            if not isinstance(sid, str) or not sid:
+                raise SynologyAuthError("Web stream login did not return a session ID")
         auth = {"_sid": sid}
         try:
-            listing = await self._async_third_party_request("Camera/List/v1", auth)
+            listing = await self._async_web_request("ThirdParty/Camera/List/v1", auth)
             cameras = listing.get("cameras") if isinstance(listing, Mapping) else None
             if not isinstance(cameras, list):
                 raise SynologyConnectionError("Web stream API returned an invalid camera list")
@@ -466,7 +477,7 @@ class SynologySurveillanceApi:
 
     async def _async_logout_web_session(self, auth: dict[str, str]) -> None:
         with suppress(SynologyApiError):
-            await self._async_third_party_request("Auth/Logout/v1", auth)
+            await self._async_web_request("ThirdParty/Auth/Logout/v1", auth)
 
     async def _async_web_stream_keepalive(
         self, stream: aiohttp.ClientWebSocketResponse, session: _WebStreamSession
@@ -476,18 +487,23 @@ class SynologySurveillanceApi:
                 for _ in range(6):
                     await asyncio.sleep(10)
                     await stream.send_str("keepAlive")
-                await self._async_third_party_request("Recording/Keepalive/v5", session.auth)
-        except (aiohttp.ClientError, OSError, SynologyApiError, TimeoutError):
+                await self._async_web_request("Recording/Keepalive/v5", session.auth)
+        except (aiohttp.ClientError, OSError, SynologyApiError, TimeoutError) as err:
+            _LOGGER.debug(
+                "Web stream keepalive failed (%s; API code %s)",
+                type(err).__name__,
+                getattr(err, "code", None),
+            )
             await stream.close()
 
-    async def _async_third_party_request(
+    async def _async_web_request(
         self, endpoint: str, values: dict[str, str], *, method: str = "GET"
     ) -> Any:
-        """Call the published ThirdParty API independently of the CGI session."""
+        """Call a Surveillance Station web endpoint with the stream session."""
         try:
             async with self._session.request(
                 method,
-                f"{self.base_url}{_THIRD_PARTY_PATH}/{endpoint}",
+                f"{self.base_url}{_SURVEILLANCE_WEB_PATH}/{endpoint}",
                 params=values if method == "GET" else None,
                 data=values if method == "POST" else None,
                 ssl=self._ssl_argument,
@@ -503,7 +519,7 @@ class SynologySurveillanceApi:
             raise SynologyConnectionError("Web stream API returned invalid data")
         if payload.get("success") is not True:
             self._raise_api_error(
-                "Surveillance Station ThirdParty", endpoint, self._error_code(payload)
+                "Surveillance Station", endpoint, self._error_code(payload)
             )
         return payload.get("data")
 
@@ -848,7 +864,9 @@ class SynologySurveillanceApi:
                 f"{self.base_url}{path}",
                 data=data,
                 headers=(
-                    {"X-SYNO-TOKEN": self.synotoken} if self.synotoken else None
+                    {"X-SYNO-TOKEN": self.synotoken}
+                    if self.synotoken and not auth_context
+                    else None
                 ),
                 ssl=self._ssl_argument,
                 timeout=_REQUEST_TIMEOUT,
