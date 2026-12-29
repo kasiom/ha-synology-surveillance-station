@@ -1,6 +1,8 @@
 -r requirements_test.txt
 # Keep this aligned with the exact supported Home Assistant release.
 pytest-homeassistant-custom-component==0.13.357
+# This HA test plugin patches habluetooth.util.recover_adapter, removed in v10.
+habluetooth==9.0.0
 # Runtime requirements of Home Assistant 2026.8.2's built-in stream integration.
 PyTurboJPEG==1.8.3
 av==17.0.1

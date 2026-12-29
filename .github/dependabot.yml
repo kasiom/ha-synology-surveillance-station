@@ -8,6 +8,7 @@ updates:
     ignore:
       # Update these together with the minimum Home Assistant test target.
       - dependency-name: pytest-homeassistant-custom-component
+      - dependency-name: habluetooth
       - dependency-name: PyTurboJPEG
       - dependency-name: av
       - dependency-name: ha-ffmpeg
