@@ -48,6 +48,7 @@ async def nas(
 
     async def login(request: web.Request) -> web.Response:
         assert login_mode == "legacy"
+        assert "X-SYNO-TOKEN" not in request.headers
         data = await request.post()
         assert not request.query
         assert data["api"] == "SYNO.API.Auth"
@@ -56,7 +57,7 @@ async def nas(
         assert data["passwd"] == "example"
         sid = f"session-{len(logins) + 1}"
         logins.append(sid)
-        return web.json_response({"success": True, "data": {"sid": sid}})
+        return web.json_response({"success": True, "data": {"sid": sid, "synotoken": "video"}})
 
     async def camera_list(request: web.Request) -> web.Response:
         assert request.query["_sid"] in logins
@@ -127,6 +128,25 @@ async def test_loopback_stream_reopens_with_new_session_and_mp4_header(nas) -> N
         finally:
             await bridge.async_close()
         assert await bridge.async_source(8, 0) is None
+
+
+async def test_overlapping_profiles_share_only_the_stream_session(nas) -> None:
+    """Closing one profile must leave the other profile and polling logged in."""
+    port, logins, logouts, _, _ = nas
+    async with aiohttp.ClientSession() as http:
+        api = api_module.SynologySurveillanceApi(
+            http, "127.0.0.1", port, "viewer", "example", use_ssl=False, verify_ssl=True
+        )
+        api.apis["SYNO.API.Auth"] = api_module.ApiDescriptor("SYNO.API.Auth", "auth.cgi", 1, 6)
+        api.sid, api.synotoken = "main", "polling"
+        async with api.async_open_web_stream(8, 0) as primary:
+            async with api.async_open_web_stream(8, 2) as secondary:
+                assert logins == ["session-1"]
+                assert await secondary.receive_bytes() == _packet(MEDIA)
+            assert not logouts
+            assert await primary.receive_bytes() == _packet(MEDIA)
+        assert logouts == logins
+        assert (api.sid, api.synotoken) == ("main", "polling")
 
 
 async def test_live_source_remuxes_video_for_go2rtc(nas, monkeypatch) -> None:

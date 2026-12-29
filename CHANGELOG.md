@@ -1,12 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.1.4
 
-- Fall back to POST-authenticated `SYNO.API.Auth` for WebSocket streams when the
-  ThirdParty login rejects POST, without sending the password in a URL.
-- Use Synology's documented recording keepalive endpoint for WebSocket sessions and
-  report keepalive failures without logging session credentials.
-- Add regression tests for stream authentication, keepalive and safe error logging.
+- Fix live video on older Surveillance Station systems that reject the default
+  WebSocket login with error 101. Thanks to @BlackRaph for reporting and fixing #9.
+- Correct the keepalive URL for long-running streams and log API error codes
+  without exposing session credentials.
 
 ## 1.1.3
 
