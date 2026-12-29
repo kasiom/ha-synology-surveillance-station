@@ -158,6 +158,9 @@ class SurveillanceWebStream:
                         video_timeout.reschedule(loop.time() + _VIDEO_TIMEOUT)
                 raise SynologyConnectionError("Synology closed the web stream")
         except (aiohttp.ClientError, OSError, SynologyApiError, TimeoutError) as err:
-            _LOGGER.debug("Web stream for camera %s ended (%s)", camera_id, type(err).__name__)
+            _LOGGER.debug(
+                "Web stream for camera %s ended (%s; API code %s)",
+                camera_id, type(err).__name__, getattr(err, "code", None),
+            )
         # HA reopens the same source after EOF and gets a new NAS login and MP4 header.
         return response if response.prepared else web.Response(status=502)

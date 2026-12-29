@@ -23,7 +23,18 @@ Home Assistant Media ──API List──> recording metadata on NAS
         └──authenticated HA proxy──API Stream──> MP4 bytes on NAS
 ```
 
-The live stream is intentionally outside this integration and stays in `synology_dsm`.
+Live camera streams use the NAS-provided RTSP path when available. The WebSocket
+fallback creates a separate Surveillance Station session using ThirdParty POST login.
+If the NAS rejects that request with error 101, it uses POST `SYNO.API.Auth` instead.
+Neither login sends credentials in the URL. Video is remuxed through a private loopback
+endpoint. It sends WebSocket keepalive messages and calls
+`/webapi/SurveillanceStation/Recording/Keepalive/v5` while streaming. The stream
+session is logged out when it is no longer needed.
+
+WebSocket, camera-list, logout and keepalive requests carry a session ID in their
+URLs; treat NAS and proxy access logs as sensitive. Home Assistant stream-worker
+errors can also include the private loopback URL and its access token. TLS
+verification should remain enabled when the NAS certificate is trusted.
 
 ## Boundaries
 
